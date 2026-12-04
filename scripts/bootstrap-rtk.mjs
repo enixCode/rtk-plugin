@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 // SessionStart hook: ensure RTK binary is present in ${CLAUDE_PLUGIN_DATA}/rtk/.
-// Downloads from github.com/rtk-ai/rtk/releases when local version differs.
+// Downloads from github.com/rtk-ai/rtk/releases when local version differs,
+// then publishes a copy into the plugin's bin/ (on the Bash tool's PATH).
 // On any failure: log to stderr, exit 0. We never block a session.
 
-import { mkdir, writeFile, readFile, rename, chmod, readdir } from "node:fs/promises";
+import { mkdir, writeFile, readFile, rename, chmod, readdir, copyFile, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir, platform, arch, homedir } from "node:os";
-import { join, basename } from "node:path";
+import { join, basename, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 
-const REQUIRED_RTK_VERSION = "v0.42.3";
+const REQUIRED_RTK_VERSION = "v1.3.0";
 const RTK_REPO = "rtk-ai/rtk";
 
 class Logger {
@@ -136,8 +138,8 @@ class Bootstrap {
   }
   async run() {
     await mkdir(this.install.rtkDir, { recursive: true });
-    if (await this.install.isCurrent(REQUIRED_RTK_VERSION)) {
-      await Bootstrap.initRtk(this.install.currentBinary());
+    if (await this.install.isCurrent(REQUIRED_RTK_VERSION) && this.install.currentBinary()) {
+      await Bootstrap.publish(this.install.currentBinary());
       process.exit(0);
     }
 
@@ -160,13 +162,23 @@ class Bootstrap {
 
     const dest = await this.install.commit(found, plat.binName, REQUIRED_RTK_VERSION, plat.isWindows);
     Logger.info(`RTK ${REQUIRED_RTK_VERSION} ready at ${dest}`);
-    await Bootstrap.initRtk(dest);
+    await Bootstrap.publish(dest);
   }
 
-  static async initRtk(binary) {
+  // Copy the binary into the plugin's bin/: Claude Code puts that directory on
+  // the Bash tool's PATH, so the bare `rtk ...` emitted by `rtk hook claude`
+  // resolves. CLAUDE_PLUGIN_ROOT is replaced on plugin update, so this runs on
+  // every start; DATA stays the download cache. Same size = already published.
+  // A failed copy (e.g. rtk.exe locked by another session) keeps the old one.
+  static async publish(binary) {
+    if (!binary) return;
+    const dest = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", basename(binary));
     try {
-      await Archive.run(binary, ["init", "-g"], { stdio: "ignore" });
-    } catch {}
+      if (existsSync(dest) && (await stat(dest)).size === (await stat(binary)).size) return;
+      await copyFile(binary, `${dest}.new`);
+      await chmod(`${dest}.new`, 0o755).catch(() => {});
+      await rename(`${dest}.new`, dest);
+    } catch (e) { Logger.info(`publish failed: ${e.message}`); }
   }
 }
 

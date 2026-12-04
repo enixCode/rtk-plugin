@@ -1,8 +1,8 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "rtk-plugin",
-  "version": "0.1.2",
-  "description": "Transparent token compression for Claude Code shell calls. Wraps RTK with lazy binary download and adds verticals RTK does not cover (Terraform, etc.).",
+  "version": "0.2.0",
+  "description": "Transparent token compression for Claude Code shell calls. Downloads RTK on first session and delegates rewriting to its native Claude Code hook, without touching your settings.json or CLAUDE.md.",
   "author": {
     "name": "enixCode",
     "url": "https://github.com/enixCode"
@@ -10,5 +10,5 @@
   "homepage": "https://github.com/enixCode/rtk-plugin",
   "repository": "https://github.com/enixCode/rtk-plugin",
   "license": "MIT",
-  "keywords": ["tokens", "compression", "rtk", "performance", "terraform"]
+  "keywords": ["tokens", "compression", "rtk", "performance"]
 }

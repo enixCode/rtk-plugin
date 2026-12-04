@@ -1,5 +1,11 @@
 name: upstream-watch
 
+# Daily: when rtk-ai/rtk ships a new release, smoke-test it on all three OSes,
+# then commit the bump straight to main, tag and release. No PR: PRs opened with
+# GITHUB_TOKEN never trigger CI, so the old bot PRs piled up unmerged and users
+# never received an update. The plugin.json patch bump is what Claude Code's
+# plugin auto-update keys on.
+
 on:
   schedule:
     - cron: '0 6 * * *'
@@ -7,11 +13,15 @@ on:
 
 permissions:
   contents: write
-  pull-requests: write
+
+concurrency: upstream-watch
 
 jobs:
-  bump-rtk:
+  check:
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.latest.outputs.tag }}
+      bump: ${{ steps.latest.outputs.tag != steps.pinned.outputs.version }}
     steps:
       - uses: actions/checkout@v6
 
@@ -20,7 +30,11 @@ jobs:
         run: |
           set -euo pipefail
           tag=$(curl -fsSL https://api.github.com/repos/rtk-ai/rtk/releases/latest | jq -r '.tag_name')
-          [ -n "$tag" ] && [ "$tag" != "null" ] || { echo "could not resolve latest tag"; exit 1; }
+          # RTK upstream tags are always "vX.Y.Z"; anything else is suspicious.
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::refusing suspicious tag: $tag"
+            exit 1
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Read pinned version
@@ -29,40 +43,49 @@ jobs:
           pinned=$(grep -E '^const REQUIRED_RTK_VERSION' scripts/bootstrap-rtk.mjs | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           echo "version=$pinned" >> "$GITHUB_OUTPUT"
 
-      - name: Exit if already current
-        if: steps.latest.outputs.tag == steps.pinned.outputs.version
-        run: echo "rtk already pinned to ${{ steps.latest.outputs.tag }}"
+  smoke:
+    needs: check
+    if: needs.check.outputs.bump == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    steps:
+      - uses: actions/checkout@v6
 
-      - name: Bump pinned version
-        if: steps.latest.outputs.tag != steps.pinned.outputs.version
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Smoke test the new RTK release
+        shell: bash
         env:
-          LATEST_TAG: ${{ steps.latest.outputs.tag }}
+          LATEST_TAG: ${{ needs.check.outputs.tag }}
         run: |
           set -euo pipefail
-          # Validate the tag shape before injecting it anywhere. RTK upstream tags
-          # are always "vX.Y.Z" — anything else is suspicious and we bail.
-          if ! [[ "$LATEST_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::refusing to inject suspicious tag: $LATEST_TAG"
-            exit 1
-          fi
-          sed -i -E "s|^const REQUIRED_RTK_VERSION = \"[^\"]+\"|const REQUIRED_RTK_VERSION = \"${LATEST_TAG}\"|" scripts/bootstrap-rtk.mjs
-          jq --arg v "$(jq -r '.version' .claude-plugin/plugin.json | awk -F. '{printf "%d.%d.%d", $1, $2, $3+1}')" \
-             '.version = $v' .claude-plugin/plugin.json > .claude-plugin/plugin.json.tmp
-          mv .claude-plugin/plugin.json.tmp .claude-plugin/plugin.json
+          perl -pi -e 's/^const REQUIRED_RTK_VERSION = "[^"]+"/const REQUIRED_RTK_VERSION = "$ENV{LATEST_TAG}"/' scripts/bootstrap-rtk.mjs
+          bash scripts/smoke.sh
 
-      - name: Open PR
-        if: steps.latest.outputs.tag != steps.pinned.outputs.version
-        uses: peter-evans/create-pull-request@v7
-        with:
-          commit-message: "chore(rtk): bump pinned RTK to ${{ steps.latest.outputs.tag }}"
-          title: "chore(rtk): bump pinned RTK to ${{ steps.latest.outputs.tag }}"
-          body: |
-            Automated bump from upstream-watch.
+  publish:
+    needs: [check, smoke]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
 
-            - RTK: `${{ steps.pinned.outputs.version }}` → `${{ steps.latest.outputs.tag }}`
-            - Plugin version: patch-bumped.
-
-            CI must pass before merge.
-          branch: bot/rtk-bump-${{ steps.latest.outputs.tag }}
-          base: main
-          delete-branch: true
+      - name: Commit bump, tag and release
+        env:
+          LATEST_TAG: ${{ needs.check.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          perl -pi -e 's/^const REQUIRED_RTK_VERSION = "[^"]+"/const REQUIRED_RTK_VERSION = "$ENV{LATEST_TAG}"/' scripts/bootstrap-rtk.mjs
+          version=$(jq -r '.version' .claude-plugin/plugin.json | awk -F. '{printf "%d.%d.%d", $1, $2, $3+1}')
+          VERSION="$version" perl -pi -e 's/"version": "[^"]+"/"version": "$ENV{VERSION}"/' .claude-plugin/plugin.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore(rtk): bump pinned RTK to $LATEST_TAG"
+          git tag "v$version"
+          git push --atomic origin HEAD:main "v$version"
+          # Tags pushed with GITHUB_TOKEN don't trigger release.yml: release here.
+          gh release create "v$version" --title "v$version" \
+            --notes "Automated bump: RTK pinned to [$LATEST_TAG](https://github.com/rtk-ai/rtk/releases/tag/$LATEST_TAG)."

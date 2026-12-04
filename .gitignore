@@ -5,6 +5,9 @@ Thumbs.db
 .idea/
 .vscode/
 node_modules/
+bin/rtk
+bin/rtk.exe
+bin/rtk*.new
 package-lock.json
 RISKS.md
 SESSION_LOG.md
