@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 
-const REQUIRED_RTK_VERSION = "v1.3.0";
+const REQUIRED_RTK_VERSION = "v1.4.0";
 const RTK_REPO = "rtk-ai/rtk";
 
 class Logger {
